@@ -10,9 +10,9 @@ on:
         description: "ID de la partida en Lichess"
         required: true
       avisos:
-        description: "Notificaciones con tablero: importantes, todas, final o ninguna"
+        description: "Notificaciones con tablero: tablero, importantes, todas, final o ninguna"
         required: false
-        default: "importantes"
+        default: "tablero"
 
 # Si eliges otra partida, la anterior se detiene sola (como cambiar de canal).
 concurrency:

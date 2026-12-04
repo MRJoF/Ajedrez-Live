@@ -6,7 +6,7 @@
 const KEY = process.env.ACTIVITYSMITH_API_KEY;
 let ROUND = process.env.ROUND;
 let GAME = process.env.GAME;
-const AVISOS = (process.env.AVISOS || "importantes").toLowerCase(); // importantes | todas | final | ninguna
+const AVISOS = (process.env.AVISOS || "tablero").toLowerCase(); // tablero | importantes | todas | final | ninguna
 const AUTO_MUNDIAL = process.env.AUTO_MUNDIAL === "1";
 const WC_TOUR = "qfkdt8mn";
 const DRY = process.env.DRYRUN === "1";
@@ -50,12 +50,12 @@ function resultText(r, w, b) {
 }
 
 // ---------- ActivitySmith ----------
-async function as(path, body) {
-  if (DRY) { console.log("[DRY]", path, JSON.stringify(body)); return { activity_id: "dry" }; }
+async function as(path, body, method = "POST") {
+  if (DRY) { console.log("[DRY]", method, path, JSON.stringify(body)); return { activity_id: "dry", notification_id: "dry-notif" }; }
   for (let i = 0; i < 3; i++) {
     try {
       const r = await fetch(AS + path, {
-        method: "POST",
+        method,
         headers: { Authorization: "Bearer " + KEY, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
@@ -117,6 +117,19 @@ async function boardImage() {
     return "https://lichess1.org/export/fen.gif?" + q.toString();
   } catch (e) { return null; }
 }
+// Tablero en vivo: una sola notificación que se reemplaza en silencio con cada jugada.
+let boardNotifId = null;
+async function liveBoard(title, message) {
+  const img = await boardImage();
+  const body = { title, message, subtitle: meta.tour + (meta.round ? " · " + meta.round : ""), redirection: appUrl };
+  if (img) { body.media = img; body.icon = img; }
+  if (!boardNotifId) {
+    const r = await as("push-notification", { ...body, tags: ["ajedrez", "tablero"], interruption_level: "passive" });
+    boardNotifId = r && r.notification_id;
+  } else {
+    await as("push-notification/" + boardNotifId, body, "PUT");
+  }
+}
 async function notify(title, message, withBoard) {
   const body = { title, message, subtitle: meta.tour + (meta.round ? " · " + meta.round : ""), redirection: appUrl, tags: ["ajedrez"] };
   if (withBoard) { const img = await boardImage(); if (img) body.media = img; }
@@ -138,10 +151,13 @@ async function onGame(g) {
     const r = await as("live-activity/start", { content_state: cs, action: action(), sound: "chime", tags: ["ajedrez"] });
     activityId = r && r.activity_id;
     if (!activityId) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
+    if (AVISOS === "tablero") await liveBoard(`♟ ${cs.metrics[0].value}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`);
   } else if (g.h.Result === "*") {
     await as("live-activity/update", { activity_id: activityId, content_state: cs, action: action() });
     const n = g.moves.length, san = g.moves[n - 1] || "";
-    if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
+    if (n && AVISOS === "tablero") {
+      await liveBoard(`♟ ${cs.metrics[0].value} · ${n % 2 ? w : b}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`);
+    } else if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
       const who = n % 2 ? w : b;
       await notify(`♟ ${cs.metrics[0].value} · ${who}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`, true);
     }
@@ -150,6 +166,7 @@ async function onGame(g) {
   if (g.h.Result && g.h.Result !== "*") {
     finished = true;
     await as("live-activity/end", { activity_id: activityId, content_state: { ...cs, auto_dismiss_minutes: 60 }, action: action(), sound: "bell" });
+    if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${cs.metrics[0].value}`);
     if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${cs.metrics[0].value}`, true);
     console.log("Partida terminada:", g.h.Result);
     process.exit(0);
@@ -196,6 +213,7 @@ let stopping = false;
 async function stop(sig) {
   if (stopping) return; stopping = true;
   console.log("Detenido por", sig);
+  if (boardNotifId && !finished) await as("push-notification/" + boardNotifId + "/dismiss", {});
   if (activityId && !finished) {
     await as("live-activity/end", { activity_id: activityId, content_state: { title: "Seguimiento detenido", subtitle: meta ? meta.tour : "", type: "stats", metrics: [{ label: "Info", value: "Cambiaste de partida o lo detuviste" }], auto_dismiss_minutes: 1 } });
   }

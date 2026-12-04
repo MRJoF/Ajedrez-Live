@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       avisos:
-        description: "Notificaciones con tablero: importantes, todas, final o ninguna"
+        description: "Notificaciones con tablero: tablero, importantes, todas, final o ninguna"
         required: false
-        default: "importantes"
+        default: "tablero"
 
 concurrency:
   group: seguir-partida
@@ -27,4 +27,4 @@ jobs:
         env:
           ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}
           AUTO_MUNDIAL: "1"
-          AVISOS: ${{ inputs.avisos || 'importantes' }}
+          AVISOS: ${{ inputs.avisos || 'tablero' }}
