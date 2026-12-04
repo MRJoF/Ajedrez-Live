@@ -9,6 +9,10 @@ on:
       game:
         description: "ID de la partida en Lichess"
         required: true
+      avisos:
+        description: "Notificaciones con tablero: importantes, todas, final o ninguna"
+        required: false
+        default: "importantes"
 
 # Si eliges otra partida, la anterior se detiene sola (como cambiar de canal).
 concurrency:
@@ -27,3 +31,4 @@ jobs:
           ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}
           ROUND: ${{ inputs.round }}
           GAME: ${{ inputs.game }}
+          AVISOS: ${{ inputs.avisos }}

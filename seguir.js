@@ -4,15 +4,18 @@
 // Variables: ACTIVITYSMITH_API_KEY, ROUND, GAME.  DRYRUN=1 solo imprime, no envía.
 
 const KEY = process.env.ACTIVITYSMITH_API_KEY;
-const ROUND = process.env.ROUND;
-const GAME = process.env.GAME;
+let ROUND = process.env.ROUND;
+let GAME = process.env.GAME;
+const AVISOS = (process.env.AVISOS || "importantes").toLowerCase(); // importantes | todas | final | ninguna
+const AUTO_MUNDIAL = process.env.AUTO_MUNDIAL === "1";
+const WC_TOUR = "qfkdt8mn";
 const DRY = process.env.DRYRUN === "1";
 const APP_NAME = "Ajedrez App";
 const MAX_MS = 345 * 60e3; // GitHub corta a las 6 h; cerramos antes con calma.
 const AS = "https://activitysmith.com/api/";
 const LI = "https://lichess.org/api/";
 
-if (!ROUND || !GAME) { console.error("Faltan ROUND o GAME"); process.exit(1); }
+if ((!ROUND || !GAME) && !AUTO_MUNDIAL) { console.error("Faltan ROUND o GAME"); process.exit(1); }
 if (!KEY && !DRY) { console.error("Falta el secreto ACTIVITYSMITH_API_KEY"); process.exit(1); }
 
 // ---------- utilidades ----------
@@ -21,7 +24,8 @@ const esSan = s => (s || "").replace(/[KQRBN]/g, c => ES[c]);
 const shortName = n => !n ? "?" : n.split(",")[0].replace(/\s+[A-Z]\.?$/, "").trim();
 const esRound = n => (n || "").replace(/^Game/i, "Partida").replace(/^Round/i, "Ronda");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const appUrl = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME;
+let appUrl = "";
+function setAppUrl() { appUrl = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME; }
 
 function headers(p) { const h = {}; p.replace(/^\[(\w+) "([^"]*)"\]/gm, (_, k, v) => { h[k] = v; }); return h; }
 function parse(p) {
@@ -92,7 +96,32 @@ function content(g) {
     ],
   };
 }
-const action = { title: "Ver tablero", type: "open_url", url: appUrl };
+const action = () => ({ title: "Ver tablero", type: "open_url", url: appUrl });
+
+// ---------- notificaciones con el tablero ----------
+let prevEval = null;
+function evNum(e) { if (!e) return null; if (e[0] === "#") return e.includes("-") ? -20 : 20; return +e; }
+function isImportant(san, ev) {
+  if (/[x+#=]/.test(san)) return true;
+  const v = evNum(ev);
+  if (v != null && prevEval != null && Math.abs(v - prevEval) >= 1) return true;
+  return false;
+}
+async function boardImage() {
+  try {
+    const d = await (await fetch(LI + "broadcast/-/-/" + ROUND)).json();
+    const g = (d.games || []).find(x => x.id === GAME);
+    if (!g || !g.fen) return null;
+    const q = new URLSearchParams({ fen: g.fen, color: "white", theme: "brown", piece: "cburnett" });
+    if (g.lastMove) q.set("lastMove", g.lastMove);
+    return "https://lichess1.org/export/fen.gif?" + q.toString();
+  } catch (e) { return null; }
+}
+async function notify(title, message, withBoard) {
+  const body = { title, message, subtitle: meta.tour + (meta.round ? " · " + meta.round : ""), redirection: appUrl, tags: ["ajedrez"] };
+  if (withBoard) { const img = await boardImage(); if (img) body.media = img; }
+  await as("push-notification", body);
+}
 
 async function onGame(g) {
   if (finished) return;
@@ -106,16 +135,22 @@ async function onGame(g) {
   console.log(new Date().toISOString(), cs.subtitle, "|", cs.metrics[0].value);
 
   if (!activityId) {
-    const r = await as("live-activity/start", { content_state: cs, action, sound: "chime", tags: ["ajedrez"] });
+    const r = await as("live-activity/start", { content_state: cs, action: action(), sound: "chime", tags: ["ajedrez"] });
     activityId = r && r.activity_id;
     if (!activityId) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
   } else if (g.h.Result === "*") {
-    await as("live-activity/update", { activity_id: activityId, content_state: cs, action });
+    await as("live-activity/update", { activity_id: activityId, content_state: cs, action: action() });
+    const n = g.moves.length, san = g.moves[n - 1] || "";
+    if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
+      const who = n % 2 ? w : b;
+      await notify(`♟ ${cs.metrics[0].value} · ${who}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`, true);
+    }
   }
+  { const v = evNum(g.ev); if (v != null) prevEval = v; }
   if (g.h.Result && g.h.Result !== "*") {
     finished = true;
-    await as("live-activity/end", { activity_id: activityId, content_state: { ...cs, auto_dismiss_minutes: 60 }, action, sound: "bell" });
-    await as("push-notification", { title: "♟ " + resultText(g.h.Result, w, b), message: `${w} – ${b} · ${meta.tour}` });
+    await as("live-activity/end", { activity_id: activityId, content_state: { ...cs, auto_dismiss_minutes: 60 }, action: action(), sound: "bell" });
+    if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${cs.metrics[0].value}`, true);
     console.log("Partida terminada:", g.h.Result);
     process.exit(0);
   }
@@ -169,7 +204,25 @@ async function stop(sig) {
 process.on("SIGINT", () => stop("SIGINT"));
 process.on("SIGTERM", () => stop("SIGTERM"));
 
+async function pickMundial() {
+  const t = await (await fetch(LI + "broadcast/" + WC_TOUR)).json();
+  const now = Date.now();
+  const r = (t.rounds || []).find(x => !x.finished && x.startsAt > now - 3 * 3600e3 && x.startsAt < now + 3 * 3600e3);
+  if (!r) return false;
+  for (let i = 0; i < 40; i++) {   // espera hasta ~20 min a que publiquen la partida
+    const d = await (await fetch(LI + "broadcast/-/-/" + r.id)).json();
+    if (d.games && d.games.length) { ROUND = r.id; GAME = d.games[0].id; return true; }
+    await sleep(30000);
+  }
+  return false;
+}
+
 (async () => {
+  if (AUTO_MUNDIAL) {
+    const ok = await pickMundial().catch(() => false);
+    if (!ok) { console.log("Hoy no hay partida del Mundial; no hago nada."); process.exit(0); }
+  }
+  setAppUrl();
   try {
     const r = await fetch(LI + "broadcast/-/-/" + ROUND);
     const d = await r.json();

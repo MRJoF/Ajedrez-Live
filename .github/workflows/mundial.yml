@@ -1,0 +1,30 @@
+name: Mundial automático
+
+# Arranca solo a las 7:45 am (hora CDMX = 13:45 UTC) los días de partida del Mundial.
+# Se prende o apaga desde Ajedrez App (📺 › Pantalla de bloqueo).
+on:
+  schedule:
+    - cron: "45 13 6-11 12 *"
+  workflow_dispatch:
+    inputs:
+      avisos:
+        description: "Notificaciones con tablero: importantes, todas, final o ninguna"
+        required: false
+        default: "importantes"
+
+concurrency:
+  group: seguir-partida
+  cancel-in-progress: true
+
+jobs:
+  seguir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Seguir la partida del día del Mundial
+        run: node seguir.js
+        env:
+          ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}
+          AUTO_MUNDIAL: "1"
+          AVISOS: ${{ inputs.avisos || 'importantes' }}
