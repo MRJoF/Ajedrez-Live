@@ -31,11 +31,13 @@ function headers(p) { const h = {}; p.replace(/^\[(\w+) "([^"]*)"\]/gm, (_, k, v
 function parse(p) {
   const h = headers(p);
   const body = p.replace(/^\[\w+ "[^"]*"\]\s*$/gm, "");
-  const clocks = [...body.matchAll(/%clk (\d+):(\d+):(\d+)/g)].map(m => +m[1] ? `${+m[1]}:${m[2]}:${m[3]}` : `${+m[2]}:${m[3]}`);
+  const clkRaw = [...body.matchAll(/%clk (\d+):(\d+):(\d+)/g)];
+  const clocks = clkRaw.map(m => +m[1] ? `${+m[1]}:${m[2]}:${m[3]}` : `${+m[2]}:${m[3]}`);
+  const secs = clkRaw.map(m => +m[1] * 3600 + +m[2] * 60 + +m[3]);
   const evals = [...body.matchAll(/%eval ([#\-\d.]+)/g)].map(m => m[1]);
   const moves = body.replace(/\{[^}]*\}/g, " ").replace(/\([^)]*\)/g, " ").replace(/\d+\.(\.\.)?/g, " ")
     .replace(/(1-0|0-1|1\/2-1\/2|\*)\s*$/, " ").trim().split(/\s+/).filter(Boolean);
-  return { h, moves, clocks, ev: evals.length ? evals[evals.length - 1] : null };
+  return { h, moves, clocks, secs, ev: evals.length ? evals[evals.length - 1] : null };
 }
 function evText(e) {
   if (!e) return "–";
@@ -83,6 +85,24 @@ function content(g) {
   const wc = g.clocks.filter((_, i) => i % 2 === 0).pop() || "–";
   const bc = g.clocks.filter((_, i) => i % 2 === 1).pop() || "–";
   const turn = n % 2 === 0 ? w : b;
+  // Cronómetro: el tiempo del que tiene el turno es el que marcó su reloj en su última jugada.
+  const wS = g.secs.filter((_, i) => i % 2 === 0).pop(), bS = g.secs.filter((_, i) => i % 2 === 1).pop();
+  const remTurn = n % 2 === 0 ? wS : bS;
+  const evT = evText(g.ev);
+  if (remTurn != null) {
+    const other = n % 2 === 0 ? `${b} ${bc}` : `${w} ${wc}`;
+    return {
+      title: `${w} – ${b}`,
+      subtitle: res ? `${res} · ${last} · ${w} ${wc} · ${b} ${bc}` : n ? `${last} · Piensa ${turn} · ${other}${evT !== "–" ? " · " + evT : ""}` : `${meta.round} · Por empezar`,
+      type: "timer",
+      duration_seconds: Math.max(1, remTurn),
+      counts_down: true,
+      is_running: !res && n > 0,
+      icon: { symbol: "crown.fill" },
+      color: "yellow",
+      _metrics: [{ value: last }, { value: wc }, { value: bc }, { value: evT }],
+    };
+  }
   return {
     title: `${w} – ${b}`,
     subtitle: res ? `${res} · ${meta.round}` : n ? `${meta.round} · Piensa ${turn}` : `${meta.round} · Por empezar`,
@@ -92,10 +112,13 @@ function content(g) {
       { label: "Jugada", value: last },
       { label: "♔ " + w, value: wc },
       { label: "♚ " + b, value: bc },
-      { label: "Motor", value: evText(g.ev) },
+      { label: "Motor", value: evT },
     ],
   };
 }
+// Los textos de las notificaciones usan estos 4 datos, sea cual sea el tipo de Live Activity.
+const M = cs => cs.metrics || cs._metrics;
+const clean = cs => { const c = { ...cs }; delete c._metrics; return c; };
 const action = () => ({ title: "Ver tablero", type: "open_url", url: appUrl });
 
 // ---------- notificaciones con el tablero ----------
@@ -145,29 +168,29 @@ async function onGame(g) {
   if (!movesChanged && activityId) return; // solo cambió un reloj: no gastamos actualización
   const cs = content(g);
   const w = shortName(g.h.White), b = shortName(g.h.Black);
-  console.log(new Date().toISOString(), cs.subtitle, "|", cs.metrics[0].value);
+  console.log(new Date().toISOString(), cs.subtitle, "|", M(cs)[0].value);
 
   if (!activityId) {
-    const r = await as("live-activity/start", { content_state: cs, action: action(), sound: "chime", tags: ["ajedrez"] });
+    const r = await as("live-activity/start", { content_state: clean(cs), action: action(), sound: "chime", tags: ["ajedrez"] });
     activityId = r && r.activity_id;
     if (!activityId) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
-    if (AVISOS === "tablero") await liveBoard(`♟ ${cs.metrics[0].value}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`);
+    if (AVISOS === "tablero") await liveBoard(`♟ ${M(cs)[0].value}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`);
   } else if (g.h.Result === "*") {
-    await as("live-activity/update", { activity_id: activityId, content_state: cs, action: action() });
+    await as("live-activity/update", { activity_id: activityId, content_state: clean(cs), action: action() });
     const n = g.moves.length, san = g.moves[n - 1] || "";
     if (n && AVISOS === "tablero") {
-      await liveBoard(`♟ ${cs.metrics[0].value} · ${n % 2 ? w : b}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`);
+      await liveBoard(`♟ ${M(cs)[0].value} · ${n % 2 ? w : b}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`);
     } else if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
       const who = n % 2 ? w : b;
-      await notify(`♟ ${cs.metrics[0].value} · ${who}`, `${w} ${cs.metrics[1].value} · ${b} ${cs.metrics[2].value} · Motor ${cs.metrics[3].value}`, true);
+      await notify(`♟ ${M(cs)[0].value} · ${who}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`, true);
     }
   }
   { const v = evNum(g.ev); if (v != null) prevEval = v; }
   if (g.h.Result && g.h.Result !== "*") {
     finished = true;
-    await as("live-activity/end", { activity_id: activityId, content_state: { ...cs, auto_dismiss_minutes: 60 }, action: action(), sound: "bell" });
-    if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${cs.metrics[0].value}`);
-    if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${cs.metrics[0].value}`, true);
+    await as("live-activity/end", { activity_id: activityId, content_state: { ...clean(cs), is_running: false, auto_dismiss_minutes: 60 }, action: action(), sound: "bell" });
+    if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`);
+    if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`, true);
     console.log("Partida terminada:", g.h.Result);
     process.exit(0);
   }
