@@ -1,0 +1,29 @@
+name: Seguir partida
+
+on:
+  workflow_dispatch:
+    inputs:
+      round:
+        description: "ID de la ronda en Lichess"
+        required: true
+      game:
+        description: "ID de la partida en Lichess"
+        required: true
+
+# Si eliges otra partida, la anterior se detiene sola (como cambiar de canal).
+concurrency:
+  group: seguir-partida
+  cancel-in-progress: true
+
+jobs:
+  seguir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: Seguir la partida y actualizar la Live Activity
+        run: node seguir.js
+        env:
+          ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}
+          ROUND: ${{ inputs.round }}
+          GAME: ${{ inputs.game }}
