@@ -215,6 +215,14 @@ function content(g) {
 }
 // Los textos de las notificaciones usan estos 4 datos, sea cual sea el tipo de Live Activity.
 const M = cs => cs.metrics || cs._metrics;
+// Textos de las notificaciones (independientes del diseño de la Live Activity)
+function nText(g) {
+  const w = shortName(g.h.White), b = shortName(g.h.Black), n = g.moves.length;
+  const title = n ? `♟ ${n % 2 ? w : b} jugó ${moveWords(g.moves[n - 1])}` : `♟ ${w} – ${b}`;
+  const st = g.stat ? ` · ${g.stat.icon} ${g.stat.name}` : "";
+  const message = `${w} ${wc0(g)} · ${b} ${bc0(g)}${st}${g.ev ? " · " + evWords(g.ev) : ""}`;
+  return { title, message };
+}
 const wc0 = g => g.clocks.filter((_, i) => i % 2 === 0).pop() || "–";
 const bc0 = g => g.clocks.filter((_, i) => i % 2 === 1).pop() || "–";
 const clean = cs => { const c = { ...cs }; delete c._metrics; return c; };
@@ -290,23 +298,23 @@ async function onGame(g) {
     const r = await laSend(cs, { tags: ["ajedrez"] });
     if (!r) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
     activityId = "stream";
-    if (AVISOS === "tablero") await liveBoard(`♟ ${M(cs)[0].value}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`);
+    if (AVISOS === "tablero") { const t = nText(g); await liveBoard(t.title, t.message); }
   } else if (g.h.Result === "*") {
     laPush(cs);
     const n = g.moves.length, san = g.moves[n - 1] || "";
     if (n && AVISOS === "tablero") {
-      await liveBoard(`♟ ${n % 2 ? w : b} jugó ${moveWords(san)}`, `${w} ${wc0(g)} · ${b} ${bc0(g)} · ${evWords(g.ev) || "Sin evaluación"}`);
+      const t = nText(g); await liveBoard(t.title, t.message);
     } else if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
       const who = n % 2 ? w : b;
-      await notify(`♟ ${M(cs)[0].value} · ${who}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`, true);
+      const t = nText(g); await notify(t.title, t.message, true);
     }
   }
   { const v = evNum(g.ev); if (v != null) prevEval = v; }
   if (g.h.Result && g.h.Result !== "*") {
     finished = true;
     await laEnd({ ...cs, is_running: false }, 60);
-    if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`);
-    if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`, true);
+    if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${nText(g).title.replace("♟ ", "Última: ")}`);
+    if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${nText(g).title.replace("♟ ", "Última: ")}`, true);
     console.log("Partida terminada:", g.h.Result);
     process.exit(0);
   }
