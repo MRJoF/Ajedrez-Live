@@ -316,18 +316,19 @@ async function scan() {
   if (favs.activo === false) { log("Favoritos en pausa (desactivado desde la app)"); return; }
   const top = await getJSON(LI + "broadcast/top?page=1");
   if (!top) return;
-  const live = (top.active || []).filter(a => a.round && a.round.ongoing);
+  const live = (top.active || []).filter(a => a.round && a.round.ongoing).slice(0, 40);
   const players = favs.players.map(p => ({ p, re: new RegExp(p.replace(/[^\p{L}\s-]/gu, ""), "i") }));
   const tourIds = new Set(favs.tours.map(t => t.id));
   const tourNames = favs.tours.map(t => t.name.toLowerCase()).filter(Boolean);
-  const full = Date.now() - lastFullScan > 10 * 60e3;
+  // Cada minuto: torneos favoritos y los que mencionan a tus jugadores. Cada 3 min: TODOS los torneos en vivo.
+  const full = Date.now() - lastFullScan > 3 * 60e3;
   if (full) lastFullScan = Date.now();
   const wanted = [];
   for (const a of live) {
     const meta = JSON.stringify([a.tour.name, a.tour.info || {}]).toLowerCase();
     const favTour = tourIds.has(a.tour.id) || tourNames.some(n => n && a.tour.name.toLowerCase() === n);
     const mention = players.some(x => x.re.test(meta));
-    if (!favTour && !mention && !(full && (a.tour.tier || 0) >= 4)) continue;
+    if (!favTour && !mention && !(full && players.length)) continue;
     const d = await getJSON(LI + "broadcast/-/-/" + a.round.id);
     if (!d) continue;
     const gs = (d.games || []).filter(g => (g.status || "*") === "*");
