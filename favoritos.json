@@ -2,7 +2,12 @@
   "players": [
     "carlsen"
   ],
-  "tours": [],
+  "tours": [
+    {
+      "id": "qfkdt8mn",
+      "name": "FIDE World Chess Championship 2026"
+    }
+  ],
   "avisos": "tablero",
   "diseno": "marcador",
   "activo": true
