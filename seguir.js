@@ -145,6 +145,25 @@ async function as(path, body, method = "POST") {
   return null;
 }
 
+// ---------- Live Activity única (stream de ActivitySmith) ----------
+// Siempre es la MISMA tarjeta (clave "ajedrez"): cambiar de partida o diseño la reutiliza, no apila otra.
+const STREAM = "live-activity/stream/ajedrez";
+// iOS frena una Live Activity que se actualiza muy seguido; mandamos como máximo una actualización cada 40 s
+// (siempre con lo más reciente). Las jugadas igual llegan al instante por la notificación del tablero.
+const LA_MIN_MS = 40000;
+let laLast = 0, laPending = null, laTimer = null;
+async function laSend(cs, extra = {}) { laLast = Date.now(); return as(STREAM, { content_state: clean(cs), action: action(), ...extra }, "PUT"); }
+function laPush(cs) {
+  const wait = LA_MIN_MS - (Date.now() - laLast);
+  if (wait <= 0 && !laTimer) return laSend(cs);
+  laPending = cs;
+  if (!laTimer) laTimer = setTimeout(() => { laTimer = null; const c = laPending; laPending = null; if (c && !finished) laSend(c); }, Math.max(0, wait));
+}
+async function laEnd(cs, minutes) {
+  if (laTimer) { clearTimeout(laTimer); laTimer = null; laPending = null; }
+  return as(STREAM, { content_state: { ...clean(cs), auto_dismiss_minutes: minutes } }, "DELETE");
+}
+
 // ---------- estado de la partida ----------
 let meta = null;           // nombres, torneo, ronda
 let activityId = null;
@@ -268,12 +287,12 @@ async function onGame(g) {
   console.log(new Date().toISOString(), cs.subtitle, "|", M(cs)[0].value);
 
   if (!activityId) {
-    const r = await as("live-activity/start", { content_state: clean(cs), action: action(), sound: "chime", tags: ["ajedrez"] });
-    activityId = r && r.activity_id;
-    if (!activityId) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
+    const r = await laSend(cs, { tags: ["ajedrez"] });
+    if (!r) { console.error("No pude iniciar la Live Activity"); process.exit(1); }
+    activityId = "stream";
     if (AVISOS === "tablero") await liveBoard(`♟ ${M(cs)[0].value}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`);
   } else if (g.h.Result === "*") {
-    await as("live-activity/update", { activity_id: activityId, content_state: clean(cs), action: action() });
+    laPush(cs);
     const n = g.moves.length, san = g.moves[n - 1] || "";
     if (n && AVISOS === "tablero") {
       await liveBoard(`♟ ${n % 2 ? w : b} jugó ${moveWords(san)}`, `${w} ${wc0(g)} · ${b} ${bc0(g)} · ${evWords(g.ev) || "Sin evaluación"}`);
@@ -285,7 +304,7 @@ async function onGame(g) {
   { const v = evNum(g.ev); if (v != null) prevEval = v; }
   if (g.h.Result && g.h.Result !== "*") {
     finished = true;
-    await as("live-activity/end", { activity_id: activityId, content_state: { ...clean(cs), is_running: false, auto_dismiss_minutes: 60 }, action: action(), sound: "bell" });
+    await laEnd({ ...cs, is_running: false }, 60);
     if (AVISOS === "tablero" && boardNotifId) await liveBoard("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`);
     if (AVISOS !== "ninguna") await notify("♟ " + resultText(g.h.Result, w, b), `${w} – ${b} · ${M(cs)[0].value}`, true);
     console.log("Partida terminada:", g.h.Result);
@@ -324,7 +343,7 @@ async function follow() {
     await sleep(backoff); backoff = Math.min(backoff * 2, 60000);
   }
   if (!finished && activityId) {
-    await as("live-activity/end", { activity_id: activityId, content_state: { title: "Seguimiento terminado", subtitle: "Se cumplió el tiempo máximo", type: "stats", metrics: [{ label: "Info", value: "Vuelve a tocar 📲 en la app" }], auto_dismiss_minutes: 10 } });
+    await laEnd({ title: "Seguimiento terminado", subtitle: "Vuelve a tocar 📲 en la app", type: "stats", metrics: [{ label: "Info", value: "Tiempo máximo" }] }, 10);
   }
 }
 
@@ -335,7 +354,8 @@ async function stop(sig) {
   console.log("Detenido por", sig);
   if (boardNotifId && !finished) await as("push-notification/" + boardNotifId + "/dismiss", {});
   if (activityId && !finished) {
-    await as("live-activity/end", { activity_id: activityId, content_state: { title: "Seguimiento detenido", subtitle: meta ? meta.tour : "", type: "stats", metrics: [{ label: "Info", value: "Cambiaste de partida o lo detuviste" }], auto_dismiss_minutes: 1 } });
+    // Si se canceló porque elegiste otra partida, la nueva reutiliza la misma tarjeta; solo la cerramos si es un "Detener".
+    if (process.env.KEEP_ON_STOP !== "1") await laEnd({ title: "Seguimiento detenido", subtitle: meta ? meta.tour : "", type: "stats", metrics: [{ label: "Info", value: "Detenido" }] }, 0);
   }
   process.exit(0);
 }
