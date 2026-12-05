@@ -92,6 +92,16 @@ function uciWords(fen, uci) {
 const CLS = [[0.2, "✅", "Buena"], [0.5, "👍", "Correcta"], [1.0, "⚠️", "Imprecisión"], [2.0, "❌", "Error"], [99, "💥", "Error grave"]];
 const evN = e => !e ? null : e[0] === "#" ? (e.includes("-") ? -10 : 10) : Math.max(-10, Math.min(10, +e));
 
+// Barra "de vida" tipo juego de peleas: ♔▰▰▰▰▱▱▱▱♚ (lleno = ventaja de las blancas)
+function fightBar(e, w, b) {
+  const v = evN(e);
+  if (v == null) return { bar: "♔▱▱▱▱▱▱▱▱♚", txt: "Ventaja · calculando" };
+  const p = 1 / (1 + Math.pow(10, -v / 4));                // probabilidad aproximada de las blancas
+  const k = Math.max(0, Math.min(8, Math.round(p * 8)));
+  const a = Math.abs(v), lead = v > 0 ? w : b;
+  const txt = a < 0.3 ? "Ventaja · pareja" : a < 1 ? "Ventaja · leve " + lead : a < 2.5 ? "Ventaja · " + lead : a < 5 ? "Ventaja · gana " + lead : "Ventaja · ganado " + lead;
+  return { bar: "♔" + "▰".repeat(k) + "▱".repeat(8 - k) + "♚", txt };
+}
 function parsePgn(p) {
   const h = {}; p.replace(/^\[(\w+) "([^"]*)"\]/gm, (_, k, v) => { h[k] = v; });
   const body = p.replace(/^\[\w+ "[^"]*"\]\s*$/gm, "");
@@ -190,7 +200,8 @@ class Card {
     const title = n ? `♟ ${n % 2 ? w : b} jugó ${moveWords(g.moves[n - 1])}` : `♟ ${w} – ${b}`;
     const wc = g.clocks.filter((_, i) => i % 2 === 0).pop() || "–", bc = g.clocks.filter((_, i) => i % 2 === 1).pop() || "–";
     const st = g.stat ? ` · ${g.stat.icon} ${g.stat.name}` : "";
-    return { title, message: `${w} ${wc} · ${b} ${bc}${st}${g.ev ? " · " + evWords(g.ev) : ""}` };
+    const f = fightBar(g.ev, w, b);
+    return { title, message: `♔ ${w} ${wc} · ♚ ${b} ${bc}${st}\n${f.bar}  ${f.txt.replace("Ventaja · ", "")}` };
   }
   async notifyBoard(g, img, final) {
     if (favs.avisos === "ninguna") return;
@@ -220,15 +231,15 @@ class Card {
       };
     }
     const wTurn = !res && n % 2 === 0, bTurn = !res && n % 2 === 1;
-    const wm = { label: w + (wTurn ? " · turno" : " · blancas"), value: wc }; if (wTurn) wm.color = "yellow";
-    const bm = { label: b + (bTurn ? " · turno" : " · negras"), value: bc }; if (bTurn) bm.color = "yellow";
+    const wm = { label: "♔ " + w + (wTurn ? " · turno" : ""), value: wc }; if (wTurn) wm.color = "yellow";
+    const bm = { label: "♚ " + b + (bTurn ? " · turno" : ""), value: bc }; if (bTurn) bm.color = "yellow";
     const sm = { label: "Esa jugada", value: st ? st.icon + " " + st.name : "–" };
     if (st) sm.color = st.best || st.name === "Buena" ? "green" : st.name === "Correcta" ? "lime" : st.name === "Imprecisión" ? "yellow" : st.name === "Error" ? "orange" : "red";
     return {
       title: head,
       subtitle: res ? `${w} – ${b} · ${this.roundName}` : n ? `Turno de ${turn}${note ? " · " + note : ""}` : `${this.tourName} · por empezar`,
       type: "stats", icon: { symbol: "crown.fill" },
-      metrics: [wm, bm, sm, { label: "Va mejor", value: evWords(g.ev, true) }],
+      metrics: [wm, bm, sm, (() => { const f = fightBar(g.ev, w, b); return { label: f.txt, value: f.bar }; })()],
     };
   }
   async onGame(g) {

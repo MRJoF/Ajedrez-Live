@@ -65,6 +65,16 @@ function uciWords(fen, uci) {
   const names = { K: "rey", Q: "dama", R: "torre", B: "alfil", N: "caballo", P: "peón" };
   return (names[p] || "pieza") + (cap ? " captura en " : " a ") + uci.slice(2, 4) + (uci[4] ? " y corona " + names[uci[4].toUpperCase()] : "");
 }
+// Barra "de vida" tipo juego de peleas: ♔▰▰▰▰▱▱▱▱♚ (lleno = ventaja de las blancas)
+function fightBar(e, w, b) {
+  const v = evN(e);
+  if (v == null) return { bar: "♔▱▱▱▱▱▱▱▱♚", txt: "Ventaja · calculando" };
+  const p = 1 / (1 + Math.pow(10, -v / 4));                // probabilidad aproximada de las blancas
+  const k = Math.max(0, Math.min(8, Math.round(p * 8)));
+  const a = Math.abs(v), lead = v > 0 ? w : b;
+  const txt = a < 0.3 ? "Ventaja · pareja" : a < 1 ? "Ventaja · leve " + lead : a < 2.5 ? "Ventaja · " + lead : a < 5 ? "Ventaja · gana " + lead : "Ventaja · ganado " + lead;
+  return { bar: "♔" + "▰".repeat(k) + "▱".repeat(8 - k) + "♚", txt };
+}
 // Calificación de la jugada (como en la app)
 const CLS = [[0.2, "✅", "Buena"], [0.5, "👍", "Correcta"], [1.0, "⚠️", "Imprecisión"], [2.0, "❌", "Error"], [99, "💥", "Error grave"]];
 const evN = e => !e ? null : e[0] === "#" ? (e.includes("-") ? -10 : 10) : Math.max(-10, Math.min(10, +e));
@@ -201,8 +211,8 @@ function content(g) {
   let note = "";
   if (st && st.best) note = "¡fue la mejor jugada!";
   else if (st && st.bestWas) note = "la mejor era " + st.bestWas;
-  const wm = { label: w + (wTurn ? " · turno" : " · blancas"), value: wc }; if (wTurn) wm.color = "yellow";
-  const bm = { label: b + (bTurn ? " · turno" : " · negras"), value: bc }; if (bTurn) bm.color = "yellow";
+  const wm = { label: "♔ " + w + (wTurn ? " · turno" : ""), value: wc }; if (wTurn) wm.color = "yellow";
+  const bm = { label: "♚ " + b + (bTurn ? " · turno" : ""), value: bc }; if (bTurn) bm.color = "yellow";
   const sm = { label: "Esa jugada", value: st ? st.icon + " " + st.name : "–" };
   if (st) sm.color = st.best || st.name === "Buena" ? "green" : st.name === "Correcta" ? "lime" : st.name === "Imprecisión" ? "yellow" : st.name === "Error" ? "orange" : "red";
   return {
@@ -210,7 +220,7 @@ function content(g) {
     subtitle: res ? `${w} – ${b} · ${meta.round}` : n ? `Turno de ${turn}${note ? " · " + note : ""}` : `${meta.round} · Por empezar`,
     type: "stats",
     icon: { symbol: "crown.fill" },
-    metrics: [wm, bm, sm, { label: "Va mejor", value: evWords(g.ev, true) }],
+    metrics: [wm, bm, sm, (() => { const f = fightBar(g.ev, w, b); return { label: f.txt, value: f.bar }; })()],
   };
 }
 // Los textos de las notificaciones usan estos 4 datos, sea cual sea el tipo de Live Activity.
@@ -220,7 +230,8 @@ function nText(g) {
   const w = shortName(g.h.White), b = shortName(g.h.Black), n = g.moves.length;
   const title = n ? `♟ ${n % 2 ? w : b} jugó ${moveWords(g.moves[n - 1])}` : `♟ ${w} – ${b}`;
   const st = g.stat ? ` · ${g.stat.icon} ${g.stat.name}` : "";
-  const message = `${w} ${wc0(g)} · ${b} ${bc0(g)}${st}${g.ev ? " · " + evWords(g.ev) : ""}`;
+  const f = fightBar(g.ev, w, b);
+  const message = `♔ ${w} ${wc0(g)} · ♚ ${b} ${bc0(g)}${st}\n${f.bar}  ${f.txt.replace("Ventaja · ", "")}`;
   return { title, message };
 }
 const wc0 = g => g.clocks.filter((_, i) => i % 2 === 0).pop() || "–";
