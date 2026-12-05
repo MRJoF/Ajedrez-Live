@@ -148,9 +148,9 @@ async function as(path, body, method = "POST") {
 // ---------- Live Activity única (stream de ActivitySmith) ----------
 // Siempre es la MISMA tarjeta (clave "ajedrez"): cambiar de partida o diseño la reutiliza, no apila otra.
 const STREAM = "live-activity/stream/ajedrez";
-// iOS frena una Live Activity que se actualiza muy seguido; mandamos como máximo una actualización cada 40 s
+// iOS frena una Live Activity que se actualiza muy seguido; mandamos como máximo una actualización cada 90 s
 // (siempre con lo más reciente). Las jugadas igual llegan al instante por la notificación del tablero.
-const LA_MIN_MS = 40000;
+const LA_MIN_MS = 90000;
 let laLast = 0, laPending = null, laTimer = null;
 async function laSend(cs, extra = {}) { laLast = Date.now(); return as(STREAM, { content_state: clean(cs), action: action(), ...extra }, "PUT"); }
 function laPush(cs) {
