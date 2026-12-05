@@ -11,6 +11,10 @@ on:
         description: "Notificaciones con tablero: tablero, importantes, todas, final o ninguna"
         required: false
         default: "tablero"
+      diseno:
+        description: "Diseño de la Live Activity: cronometro o marcador"
+        required: false
+        default: "cronometro"
 
 concurrency:
   group: seguir-partida
@@ -22,9 +26,12 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+      - name: Instalar Stockfish (para saber quién va mejor)
+        run: sudo apt-get install -y -qq stockfish > /dev/null || true
       - name: Seguir la partida del día del Mundial
         run: node seguir.js
         env:
           ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}
           AUTO_MUNDIAL: "1"
           AVISOS: ${{ inputs.avisos || 'tablero' }}
+          DISENO: ${{ inputs.diseno || 'cronometro' }}

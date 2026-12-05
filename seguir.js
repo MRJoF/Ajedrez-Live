@@ -9,6 +9,7 @@ let GAME = process.env.GAME;
 const AVISOS = (process.env.AVISOS || "tablero").toLowerCase(); // tablero | importantes | todas | final | ninguna
 const AUTO_MUNDIAL = process.env.AUTO_MUNDIAL === "1";
 const WC_TOUR = "qfkdt8mn";
+const DISENO = (process.env.DISENO || "cronometro").toLowerCase(); // cronometro | marcador
 const DRY = process.env.DRYRUN === "1";
 const APP_NAME = "Ajedrez App";
 const MAX_MS = 345 * 60e3; // GitHub corta a las 6 h; cerramos antes con calma.
@@ -17,6 +18,39 @@ const LI = "https://lichess.org/api/";
 
 if ((!ROUND || !GAME) && !AUTO_MUNDIAL) { console.error("Faltan ROUND o GAME"); process.exit(1); }
 if (!KEY && !DRY) { console.error("Falta el secreto ACTIVITYSMITH_API_KEY"); process.exit(1); }
+
+// ---------- motor propio (Stockfish instalado en GitHub) ----------
+const { spawn } = require("child_process");
+const fs = require("fs");
+let SF = null, sfBuf = "", sfWait = null;
+for (const p of ["/usr/games/stockfish", "/usr/bin/stockfish"]) if (fs.existsSync(p)) {
+  SF = spawn(p); SF.stdin.write("uci\nsetoption name Threads value 2\nsetoption name Hash value 64\n");
+  SF.stdout.on("data", d => { sfBuf += d; let i; while ((i = sfBuf.indexOf("\n")) >= 0) { const l = sfBuf.slice(0, i); sfBuf = sfBuf.slice(i + 1); if (sfWait) sfWait(l); } });
+  SF.on("error", () => { SF = null; });
+  break;
+}
+// Evalúa una posición (FEN) y devuelve el formato de Lichess: "0.35" o "#-3" (desde las blancas).
+function sfEval(fen, ms = 1500) {
+  return new Promise(res => {
+    if (!SF || !fen) return res(null);
+    let score = null; const black = fen.split(" ")[1] === "b";
+    const t = setTimeout(() => { sfWait = null; res(null); }, ms + 3000);
+    sfWait = l => {
+      const m = l.match(/score (cp|mate) (-?\d+)/);
+      if (m) score = m;
+      if (l.startsWith("bestmove")) {
+        clearTimeout(t); sfWait = null;
+        if (!score) return res(null);
+        let v = +score[2]; if (black) v = -v;
+        res(score[1] === "mate" ? "#" + v : (v / 100).toFixed(2));
+      }
+    };
+    SF.stdin.write(`position fen ${fen}\ngo movetime ${ms}\n`);
+  });
+}
+async function currentFen() {
+  try { const d = await (await fetch(LI + "broadcast/-/-/" + ROUND)).json(); const g = (d.games || []).find(x => x.id === GAME); return g && g.fen; } catch (e) { return null; }
+}
 
 // ---------- utilidades ----------
 const ES = { K: "R", Q: "D", R: "T", B: "A", N: "C" };
@@ -43,6 +77,27 @@ function evText(e) {
   if (!e) return "–";
   if (e[0] === "#") return "Mate " + e.replace(/[#-]/g, "");
   const v = +e; return (v > 0 ? "+" : "") + v.toFixed(1);
+}
+// Textos para novatos
+const NAME = { K: "rey", Q: "dama", R: "torre", B: "alfil", N: "caballo" };
+function moveWords(s) {
+  if (!s) return "";
+  const chk = /#/.test(s) ? ", ¡mate!" : /\+/.test(s) ? ", jaque" : "";
+  if (/^O-O-O/.test(s)) return "enroque largo" + chk;
+  if (/^O-O/.test(s)) return "enroque corto" + chk;
+  const m = s.match(/^([KQRBN])?([a-h]?[1-8]?)(x)?([a-h][1-8])(=([QRBN]))?/);
+  if (!m) return s;
+  return (m[1] ? NAME[m[1]] : "peón") + (m[3] ? " captura en " : " a ") + m[4] + (m[6] ? " y corona " + NAME[m[6]] : "") + chk;
+}
+function evWords(e, short) {
+  if (!e) return short ? "–" : "";
+  if (e[0] === "#") { const neg = e.includes("-"); return (short ? "Mate " : "Mate para ") + (neg ? "negras" : "blancas"); }
+  const v = +e, a = Math.abs(v), side = v > 0 ? "blancas" : "negras", S = v > 0 ? "Blancas" : "Negras";
+  if (a < 0.3) return short ? "Parejo" : "Van parejos";
+  if (a < 1) return short ? S + " (leve)" : "Un poco mejor " + side;
+  if (a < 2.5) return short ? S : "Mejor " + side;
+  if (a < 5) return short ? S + " (ganando)" : "Van ganando " + side;
+  return short ? S + " (ganado)" : "Ganado para " + side;
 }
 function resultText(r, w, b) {
   if (r === "1-0") return "Ganó " + w;
@@ -89,11 +144,12 @@ function content(g) {
   const wS = g.secs.filter((_, i) => i % 2 === 0).pop(), bS = g.secs.filter((_, i) => i % 2 === 1).pop();
   const remTurn = n % 2 === 0 ? wS : bS;
   const evT = evText(g.ev);
-  if (remTurn != null) {
-    const other = n % 2 === 0 ? `${b} ${bc}` : `${w} ${wc}`;
+  const mover = n % 2 ? w : b, mw = n ? moveWords(g.moves[n - 1]) : "";
+  const evW = evWords(g.ev);
+  if (remTurn != null && DISENO !== "marcador") {
     return {
       title: `${w} – ${b}`,
-      subtitle: res ? `${res} · ${last} · ${w} ${wc} · ${b} ${bc}` : n ? `${last} · Piensa ${turn} · ${other}${evT !== "–" ? " · " + evT : ""}` : `${meta.round} · Por empezar`,
+      subtitle: res ? `${res} · Última: ${mover} jugó ${mw}` : n ? `${mover} jugó ${mw} · Ahora piensa ${turn}${evW ? " · " + evW : ""}` : `${meta.round} · Por empezar`,
       type: "timer",
       duration_seconds: Math.max(1, remTurn),
       counts_down: true,
@@ -105,19 +161,21 @@ function content(g) {
   }
   return {
     title: `${w} – ${b}`,
-    subtitle: res ? `${res} · ${meta.round}` : n ? `${meta.round} · Piensa ${turn}` : `${meta.round} · Por empezar`,
+    subtitle: res ? `${res} · ${meta.round}` : n ? `Ahora piensa ${turn} · ${meta.round}` : `${meta.round} · Por empezar`,
     type: "stats",
     icon: { symbol: "crown.fill" },
     metrics: [
-      { label: "Jugada", value: last },
-      { label: "♔ " + w, value: wc },
-      { label: "♚ " + b, value: bc },
-      { label: "Motor", value: evT },
+      { label: n ? "Jugó " + mover : "Jugada", value: n ? mw : "—" },
+      { label: (n % 2 === 0 && !res ? "⏱ " : "") + w + " (blancas)", value: wc },
+      { label: (n % 2 === 1 && !res ? "⏱ " : "") + b + " (negras)", value: bc },
+      { label: "Va mejor", value: evWords(g.ev, true) },
     ],
   };
 }
 // Los textos de las notificaciones usan estos 4 datos, sea cual sea el tipo de Live Activity.
 const M = cs => cs.metrics || cs._metrics;
+const wc0 = g => g.clocks.filter((_, i) => i % 2 === 0).pop() || "–";
+const bc0 = g => g.clocks.filter((_, i) => i % 2 === 1).pop() || "–";
 const clean = cs => { const c = { ...cs }; delete c._metrics; return c; };
 const action = () => ({ title: "Ver tablero", type: "open_url", url: appUrl });
 
@@ -166,6 +224,7 @@ async function onGame(g) {
   const movesChanged = !lastKey || lastKey.split("|")[0] !== String(g.moves.length) || lastKey.split("|")[1] !== g.h.Result;
   lastKey = key;
   if (!movesChanged && activityId) return; // solo cambió un reloj: no gastamos actualización
+  if (!g.ev && SF && g.h.Result === "*") { const fen = await currentFen(); const e = await sfEval(fen); if (e) g.ev = e; }
   const cs = content(g);
   const w = shortName(g.h.White), b = shortName(g.h.Black);
   console.log(new Date().toISOString(), cs.subtitle, "|", M(cs)[0].value);
@@ -179,7 +238,7 @@ async function onGame(g) {
     await as("live-activity/update", { activity_id: activityId, content_state: clean(cs), action: action() });
     const n = g.moves.length, san = g.moves[n - 1] || "";
     if (n && AVISOS === "tablero") {
-      await liveBoard(`♟ ${M(cs)[0].value} · ${n % 2 ? w : b}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`);
+      await liveBoard(`♟ ${n % 2 ? w : b} jugó ${moveWords(san)}`, `${w} ${wc0(g)} · ${b} ${bc0(g)} · ${evWords(g.ev) || "Sin evaluación"}`);
     } else if (n && (AVISOS === "todas" || (AVISOS === "importantes" && isImportant(san, g.ev)))) {
       const who = n % 2 ? w : b;
       await notify(`♟ ${M(cs)[0].value} · ${who}`, `${w} ${M(cs)[1].value} · ${b} ${M(cs)[2].value} · Motor ${M(cs)[3].value}`, true);

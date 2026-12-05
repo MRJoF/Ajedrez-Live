@@ -13,6 +13,10 @@ on:
         description: "Notificaciones con tablero: tablero, importantes, todas, final o ninguna"
         required: false
         default: "tablero"
+      diseno:
+        description: "Diseño de la Live Activity: cronometro o marcador"
+        required: false
+        default: "cronometro"
 
 # Si eliges otra partida, la anterior se detiene sola (como cambiar de canal).
 concurrency:
@@ -25,6 +29,8 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
+      - name: Instalar Stockfish (para saber quién va mejor)
+        run: sudo apt-get install -y -qq stockfish > /dev/null || true
       - name: Seguir la partida y actualizar la Live Activity
         run: node seguir.js
         env:
@@ -32,3 +38,4 @@ jobs:
           ROUND: ${{ inputs.round }}
           GAME: ${{ inputs.game }}
           AVISOS: ${{ inputs.avisos }}
+          DISENO: ${{ inputs.diseno }}
