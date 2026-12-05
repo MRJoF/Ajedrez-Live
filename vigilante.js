@@ -168,8 +168,10 @@ async function loadFavs() {
 // ---------- una tarjeta por partida ----------
 const cards = new Map(); // gameId -> Card
 class Card {
-  constructor(round, game, tour, why) {
+  constructor(round, game, tour, why, startsAt) {
     this.round = round; this.game = game; this.tourName = tour.name; this.roundName = ""; this.why = why;
+    this.startsAt = startsAt || 0; this.sawZero = false; this.announce = false;
+    const tc = ((tour.info && tour.info.tc) || "").match(/(\d+)\s*min/); this.tcMin = tc ? +tc[1] : null;
     this.key = "live-activity/stream/ajedrez-" + game;
     this.url = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + round + "&game=" + game;
     this.lastKey = ""; this.prev = null; this.laLast = 0; this.laTimer = null; this.laPending = null;
@@ -207,6 +209,7 @@ class Card {
     if (favs.avisos === "ninguna") return;
     const t = this.texts(g);
     if (final) t.title = "♟ " + resultText(g.h.Result, shortName(g.h.White), shortName(g.h.Black));
+    else if (this.announce) { t.title = "♟ ¡Empezó! " + shortName(g.h.White) + " – " + shortName(g.h.Black); this.announce = false; }
     const body = { title: t.title, message: t.message, subtitle: this.tourName + (this.roundName ? " · " + this.roundName : ""), redirection: this.url };
     if (img) { body.media = img; body.icon = img; }
     if (favs.avisos === "tablero" && this.notifId && !final) { await as("push-notification/" + this.notifId, body, "PUT"); return; }
@@ -216,8 +219,10 @@ class Card {
   }
   content(g) {
     const w = shortName(g.h.White), b = shortName(g.h.Black), n = g.moves.length, res = resultText(g.h.Result, w, b);
-    const wc = g.clocks.filter((_, i) => i % 2 === 0).pop() || "–", bc = g.clocks.filter((_, i) => i % 2 === 1).pop() || "–";
+    const full = this.tcMin ? this.tcMin + ":00" : "–";
+    const wc = g.clocks.filter((_, i) => i % 2 === 0).pop() || full, bc = g.clocks.filter((_, i) => i % 2 === 1).pop() || full;
     const mover = n % 2 ? w : b, turn = n % 2 === 0 ? w : b, mw = n ? moveWords(g.moves[n - 1]) : "";
+    const startTxt = this.startsAt > Date.now() ? "Empieza " + new Date(this.startsAt).toLocaleTimeString("es-MX", { timeZone: "America/Mexico_City", hour: "numeric", minute: "2-digit" }) : "Por empezar";
     const wS = g.secs.filter((_, i) => i % 2 === 0).pop(), bS = g.secs.filter((_, i) => i % 2 === 1).pop();
     const st = g.stat;
     let note = st && st.best ? "¡fue la mejor jugada!" : st && st.bestWas ? "la mejor era " + st.bestWas : "";
@@ -225,7 +230,7 @@ class Card {
     if (favs.diseno === "cronometro" && (n % 2 === 0 ? wS : bS) != null) {
       return {
         title: res ? head : `⏱ Turno de ${turn}`,
-        subtitle: res ? `${w} – ${b}` : n ? `${mover} jugó ${mw}${g.ev ? " · " + evWords(g.ev) : ""}` : `${w} – ${b} · por empezar`,
+        subtitle: res ? `${w} – ${b}` : n ? `${mover} jugó ${mw}${g.ev ? " · " + evWords(g.ev) : ""}` : `${w} – ${b} · ${startTxt}`,
         type: "timer", duration_seconds: Math.max(1, n % 2 === 0 ? wS : bS), counts_down: true, is_running: !res && n > 0,
         icon: { symbol: "crown.fill" }, color: "yellow",
       };
@@ -237,7 +242,7 @@ class Card {
     if (st) sm.color = st.best || st.name === "Buena" ? "green" : st.name === "Correcta" ? "lime" : st.name === "Imprecisión" ? "yellow" : st.name === "Error" ? "orange" : "red";
     return {
       title: head,
-      subtitle: res ? `${w} – ${b} · ${this.roundName}` : n ? `Turno de ${turn}${note ? " · " + note : ""}` : `${this.tourName} · por empezar`,
+      subtitle: res ? `${w} – ${b} · ${this.roundName}` : n ? `Turno de ${turn}${note ? " · " + note : ""}` : `${startTxt} · ${this.roundName || this.tourName}`,
       type: "stats", icon: { symbol: "crown.fill" },
       metrics: [wm, bm, sm, (() => { const f = fightBar(g.ev, w, b); return { label: f.txt, value: f.bar }; })()],
     };
@@ -249,6 +254,8 @@ class Card {
     this.lastKey = key;
     g.stat = null;
     const n = g.moves.length;
+    if (n === 0) this.sawZero = true;
+    else if (this.sawZero && !this.startedPlay) { this.startedPlay = true; this.announce = true; }
     // imagen del tablero + posición actual (de la misma consulta)
     let img = null, pos = null;
     try { ({ img, pos } = await this.boardImage()); } catch (e) { }
@@ -280,7 +287,8 @@ class Card {
       await this.notifyBoard(g, img, true);
       return;
     }
-    if (favs.avisos === "tablero" || favs.avisos === "todas" || (favs.avisos === "importantes" && n && /[x+#=]/.test(g.moves[n - 1]))) {
+    if (n === 0) return; // antes de empezar: solo la tarjeta
+    if (favs.avisos === "tablero" || favs.avisos === "todas" || this.announce || (favs.avisos === "importantes" && /[x+#=]/.test(g.moves[n - 1]))) {
       if (favs.avisos === "todas" || favs.avisos === "importantes") this.notifId = null; // notificación nueva cada vez
       await this.notifyBoard(g, img, false);
     }
@@ -321,13 +329,24 @@ class Card {
 }
 
 // ---------- búsqueda de partidas de tus favoritos ----------
-let lastFullScan = 0;
+let lastFullScan = 0, soon = false;
+const tourCache = new Map(); // id -> { t, rounds }
+async function tourRounds(id) {
+  const c = tourCache.get(id);
+  if (c && Date.now() - c.t < 5 * 60e3) return c.rounds;
+  const d = await getJSON(LI + "broadcast/" + id);
+  const rounds = (d && d.rounds) || (c && c.rounds) || [];
+  tourCache.set(id, { t: Date.now(), rounds });
+  return rounds;
+}
 async function scan() {
   await loadFavs();
   if (favs.activo === false) { log("Favoritos en pausa (desactivado desde la app)"); return; }
   const top = await getJSON(LI + "broadcast/top?page=1");
   if (!top) return;
-  const live = (top.active || []).filter(a => a.round && a.round.ongoing).slice(0, 40);
+  const now = Date.now();
+  soon = false;
+  const live = (top.active || []).filter(a => a.round && (a.round.ongoing || (a.round.startsAt && a.round.startsAt - now < 30 * 60e3 && a.round.startsAt - now > -15 * 60e3))).slice(0, 40);
   const players = favs.players.map(p => ({ p, re: new RegExp(p.replace(/[^\p{L}\s-]/gu, ""), "i") }));
   const tourIds = new Set(favs.tours.map(t => t.id));
   const tourNames = favs.tours.map(t => t.name.toLowerCase()).filter(Boolean);
@@ -340,26 +359,37 @@ async function scan() {
     const favTour = tourIds.has(a.tour.id) || tourNames.some(n => n && a.tour.name.toLowerCase() === n);
     const mention = players.some(x => x.re.test(meta));
     if (!favTour && !mention && !(full && players.length)) continue;
-    const d = await getJSON(LI + "broadcast/-/-/" + a.round.id);
-    if (!d) continue;
-    const gs = (d.games || []).filter(g => (g.status || "*") === "*");
-    for (const g of gs) {
-      const names = (g.players || []).map(p => p.name || "").join(" | ");
-      const who = players.find(x => x.re.test(names));
-      if (who) wanted.push({ round: a.round.id, game: g.id, tour: a.tour, why: "jugador " + who.p, prio: 0 });
+    // Rondas a revisar: la que está en curso y las que empiezan en los próximos 30 min (tarjeta antes del inicio).
+    let rounds = [a.round];
+    if (favTour || mention) {
+      const rs = await tourRounds(a.tour.id);
+      for (const r of rs) if (!r.finished && r.id !== a.round.id && r.startsAt && r.startsAt - now < 30 * 60e3 && r.startsAt - now > -15 * 60e3) rounds.push(r);
     }
-    if (favTour && gs.length) {
-      const already = wanted.some(w => w.round === a.round.id);
-      if (!already) wanted.push({ round: a.round.id, game: gs[0].id, tour: a.tour, why: "torneo", prio: 1 });
+    for (const rd of rounds) {
+      const d = await getJSON(LI + "broadcast/-/-/" + rd.id);
+      if (!d) continue;
+      const upcoming = rd.startsAt && rd.startsAt > now && !rd.ongoing;
+      if (upcoming && (favTour || mention) && rd.startsAt - now < 15 * 60e3) soon = true;   // más atento cerca del inicio
+      const gs = (d.games || []).filter(g => (g.status || "*") === "*");
+      for (const g of gs) {
+        const names = (g.players || []).map(p => p.name || "").join(" | ");
+        const who = players.find(x => x.re.test(names));
+        if (who) wanted.push({ round: rd.id, game: g.id, tour: a.tour, why: "jugador " + who.p, prio: 0, startsAt: rd.startsAt });
+      }
+      if (favTour && gs.length) {
+        const already = wanted.some(w => w.round === rd.id);
+        if (!already) wanted.push({ round: rd.id, game: gs[0].id, tour: a.tour, why: "torneo", prio: 1, startsAt: rd.startsAt });
+      }
+      if ((favTour || mention) && upcoming && !gs.length) soon = true;              // aún sin emparejamientos: revisar seguido
+      await sleep(400);
     }
-    await sleep(400);
   }
   wanted.sort((x, y) => x.prio - y.prio);
   for (const w of wanted) {
     if (cards.has(w.game)) continue;
     const active = [...cards.values()].filter(c => !c.done).length;
     if (active >= MAX_CARDS) { log("Máximo de tarjetas alcanzado; no agrego", w.game); break; }
-    const c = new Card(w.round, w.game, w.tour, w.why);
+    const c = new Card(w.round, w.game, w.tour, w.why, w.startsAt);
     cards.set(w.game, c);
     log("➕ Nueva tarjeta:", w.tour.name, "·", w.why, "·", w.game);
     c.run().catch(e => log("tarjeta", w.game, e.message)).finally(() => { if (c.done) setTimeout(() => cards.delete(w.game), 30 * 60e3); else cards.delete(w.game); });
@@ -387,7 +417,7 @@ process.on("uncaughtException", e => log("excepción no atrapada:", e && e.messa
   log("Vigilante de favoritos iniciado. Motor:", SF ? "sí" : "no");
   while (Date.now() - started < LIFE_MS) {
     try { await scan(); } catch (e) { log("scan:", e.message); }
-    await sleep(SCAN_MS);
+    await sleep(soon ? 20e3 : SCAN_MS);
   }
   // Relevo: NO cerramos las tarjetas; el siguiente vigilante las sigue actualizando con la misma clave.
   log("Fin de turno; el siguiente vigilante toma el relevo.");
