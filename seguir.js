@@ -9,7 +9,7 @@ let GAME = process.env.GAME;
 const AVISOS = (process.env.AVISOS || "tablero").toLowerCase(); // tablero | importantes | todas | final | ninguna
 const AUTO_MUNDIAL = process.env.AUTO_MUNDIAL === "1";
 const WC_TOUR = "qfkdt8mn";
-const DISENO = (process.env.DISENO || "cronometro").toLowerCase(); // cronometro | marcador
+const DISENO = (process.env.DISENO || "marcador").toLowerCase(); // marcador | cronometro
 const DRY = process.env.DRYRUN === "1";
 const APP_NAME = "Ajedrez App";
 const MAX_MS = 345 * 60e3; // GitHub corta a las 6 h; cerramos antes con calma.
@@ -42,15 +42,33 @@ function sfEval(fen, ms = 1500) {
         clearTimeout(t); sfWait = null;
         if (!score) return res(null);
         let v = +score[2]; if (black) v = -v;
-        res(score[1] === "mate" ? "#" + v : (v / 100).toFixed(2));
+        const best = l.split(" ")[1];
+        res({ ev: score[1] === "mate" ? "#" + v : (v / 100).toFixed(2), best: best && best !== "(none)" ? best : null });
       }
     };
     SF.stdin.write(`position fen ${fen}\ngo movetime ${ms}\n`);
   });
 }
-async function currentFen() {
-  try { const d = await (await fetch(LI + "broadcast/-/-/" + ROUND)).json(); const g = (d.games || []).find(x => x.id === GAME); return g && g.fen; } catch (e) { return null; }
+async function currentPos() {
+  try { const d = await (await fetch(LI + "broadcast/-/-/" + ROUND)).json(); const g = (d.games || []).find(x => x.id === GAME); return g ? { fen: g.fen, lastMove: g.lastMove } : null; } catch (e) { return null; }
 }
+// "e1g1" en la posición dada → "enroque corto", "alfil a e2", "caballo captura en d5"…
+function uciWords(fen, uci) {
+  if (!fen || !uci) return "";
+  const rows = fen.split(" ")[0].split("/"), at = sq => {
+    const r = rows[8 - +sq[1]] || "", col = "abcdefgh".indexOf(sq[0]); let c = 0;
+    for (const ch of r) { if (/\d/.test(ch)) c += +ch; else { if (c === col) return ch; c++; } }
+    return null;
+  };
+  const p = (at(uci.slice(0, 2)) || "").toUpperCase(), cap = at(uci.slice(2, 4));
+  if (p === "K" && Math.abs("abcdefgh".indexOf(uci[0]) - "abcdefgh".indexOf(uci[2])) === 2) return uci[2] === "g" ? "enroque corto" : "enroque largo";
+  const names = { K: "rey", Q: "dama", R: "torre", B: "alfil", N: "caballo", P: "peón" };
+  return (names[p] || "pieza") + (cap ? " captura en " : " a ") + uci.slice(2, 4) + (uci[4] ? " y corona " + names[uci[4].toUpperCase()] : "");
+}
+// Calificación de la jugada (como en la app)
+const CLS = [[0.2, "✅", "Buena"], [0.5, "👍", "Correcta"], [1.0, "⚠️", "Imprecisión"], [2.0, "❌", "Error"], [99, "💥", "Error grave"]];
+const evN = e => !e ? null : e[0] === "#" ? (e.includes("-") ? -10 : 10) : Math.max(-10, Math.min(10, +e));
+let prevPos = null; // { fen, ev, best } de la posición antes de la última jugada
 
 // ---------- utilidades ----------
 const ES = { K: "R", Q: "D", R: "T", B: "A", N: "C" };
@@ -59,7 +77,8 @@ const shortName = n => !n ? "?" : n.split(",")[0].replace(/\s+[A-Z]\.?$/, "").tr
 const esRound = n => (n || "").replace(/^Game/i, "Partida").replace(/^Round/i, "Ronda");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let appUrl = "";
-function setAppUrl() { appUrl = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME; }
+// Enlace universal de Scriptable (https): iOS lo abre directo en Scriptable, sin pasar por otra app.
+function setAppUrl() { appUrl = "https://open.scriptable.app/run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME; }
 
 function headers(p) { const h = {}; p.replace(/^\[(\w+) "([^"]*)"\]/gm, (_, k, v) => { h[k] = v; }); return h; }
 function parse(p) {
@@ -159,17 +178,20 @@ function content(g) {
       _metrics: [{ value: last }, { value: wc }, { value: bc }, { value: evT }],
     };
   }
+  const st = g.stat, wTurn = !res && n % 2 === 0, bTurn = !res && n % 2 === 1;
+  let note = "";
+  if (st && st.best) note = "¡fue la mejor jugada!";
+  else if (st && st.bestWas) note = "la mejor era " + st.bestWas;
+  const wm = { label: w + (wTurn ? " · turno" : " · blancas"), value: wc }; if (wTurn) wm.color = "yellow";
+  const bm = { label: b + (bTurn ? " · turno" : " · negras"), value: bc }; if (bTurn) bm.color = "yellow";
+  const sm = { label: "Esa jugada", value: st ? st.icon + " " + st.name : "–" };
+  if (st) sm.color = st.best || st.name === "Buena" ? "green" : st.name === "Correcta" ? "lime" : st.name === "Imprecisión" ? "yellow" : st.name === "Error" ? "orange" : "red";
   return {
-    title: `${w} – ${b}`,
-    subtitle: res ? `${res} · ${meta.round}` : n ? `Ahora piensa ${turn} · ${meta.round}` : `${meta.round} · Por empezar`,
+    title: res ? `${res === "Tablas" ? "🤝" : "🏆"} ${res}` : n ? `${mover} jugó ${mw}` : `${w} – ${b}`,
+    subtitle: res ? `${w} – ${b} · ${meta.round}` : n ? `Turno de ${turn}${note ? " · " + note : ""}` : `${meta.round} · Por empezar`,
     type: "stats",
     icon: { symbol: "crown.fill" },
-    metrics: [
-      { label: n ? "Jugó " + mover : "Jugada", value: n ? mw : "—" },
-      { label: (n % 2 === 0 && !res ? "⏱ " : "") + w + " (blancas)", value: wc },
-      { label: (n % 2 === 1 && !res ? "⏱ " : "") + b + " (negras)", value: bc },
-      { label: "Va mejor", value: evWords(g.ev, true) },
-    ],
+    metrics: [wm, bm, sm, { label: "Va mejor", value: evWords(g.ev, true) }],
   };
 }
 // Los textos de las notificaciones usan estos 4 datos, sea cual sea el tipo de Live Activity.
@@ -224,7 +246,23 @@ async function onGame(g) {
   const movesChanged = !lastKey || lastKey.split("|")[0] !== String(g.moves.length) || lastKey.split("|")[1] !== g.h.Result;
   lastKey = key;
   if (!movesChanged && activityId) return; // solo cambió un reloj: no gastamos actualización
-  if (!g.ev && SF && g.h.Result === "*") { const fen = await currentFen(); const e = await sfEval(fen); if (e) g.ev = e; }
+  g.stat = null;
+  if (SF && g.h.Result === "*" && g.moves.length) {
+    const pos = await currentPos();
+    const r = pos && await sfEval(pos.fen);
+    if (r) {
+      if (!g.ev) g.ev = r.ev;
+      if (prevPos && prevPos.ply === g.moves.length - 1 && pos.lastMove) {
+        const whiteMoved = g.moves.length % 2 === 1, before = evN(prevPos.ev), after = evN(r.ev);
+        if (prevPos.best && prevPos.best.slice(0, 4) === pos.lastMove.slice(0, 4)) g.stat = { icon: "⭐", name: "La mejor", best: true };
+        else if (before != null && after != null) {
+          const loss = Math.max(0, whiteMoved ? before - after : after - before), c = CLS.find(x => loss <= x[0]);
+          g.stat = { icon: c[1], name: c[2], loss, bestWas: loss > 0.2 ? uciWords(prevPos.fen, prevPos.best) : "" };
+        }
+      }
+      prevPos = { fen: pos.fen, ev: r.ev, best: r.best, ply: g.moves.length };
+    }
+  } else if (!g.ev && SF && g.h.Result === "*") { const pos = await currentPos(); const r = pos && await sfEval(pos.fen); if (r) g.ev = r.ev; }
   const cs = content(g);
   const w = shortName(g.h.White), b = shortName(g.h.Black);
   console.log(new Date().toISOString(), cs.subtitle, "|", M(cs)[0].value);

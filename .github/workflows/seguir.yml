@@ -14,9 +14,9 @@ on:
         required: false
         default: "tablero"
       diseno:
-        description: "Diseño de la Live Activity: cronometro o marcador"
+        description: "Diseño de la Live Activity: marcador o cronometro"
         required: false
-        default: "cronometro"
+        default: "marcador"
 
 # Si eliges otra partida, la anterior se detiene sola (como cambiar de canal).
 concurrency:
