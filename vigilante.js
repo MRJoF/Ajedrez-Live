@@ -168,11 +168,12 @@ async function loadFavs() {
 // ---------- una tarjeta por partida ----------
 const cards = new Map(); // gameId -> Card
 class Card {
-  constructor(round, game, tour, why, startsAt) {
+  constructor(round, game, tour, why, startsAt, slot) {
     this.round = round; this.game = game; this.tourName = tour.name; this.roundName = ""; this.why = why;
     this.startsAt = startsAt || 0; this.sawZero = false; this.announce = false;
     const tc = ((tour.info && tour.info.tc) || "").match(/(\d+)\s*min/); this.tcMin = tc ? +tc[1] : null;
-    this.key = "live-activity/stream/ajedrez-" + game;
+    this.slot = slot || game;
+    this.key = "live-activity/stream/ajedrez-" + this.slot;
     this.url = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + round + "&game=" + game;
     this.lastKey = ""; this.prev = null; this.laLast = 0; this.laTimer = null; this.laPending = null;
     this.notifId = null; this.done = false; this.started = false; this.abort = null;
@@ -279,7 +280,7 @@ class Card {
     } catch (e) { log("motor:", e.message); }
     const cs = this.content(g);
     log(`[${this.game}]`, cs.title, "|", cs.subtitle);
-    if (!this.started) { const r = await this.laSend(cs); this.started = !!r; }
+    if (!this.started || !this.laLast) { const r = await this.laSend(cs); this.started = this.started || !!r; }
     else if (g.h.Result === "*") this.laPush(cs);
     if (g.h.Result && g.h.Result !== "*") {
       this.done = true;
@@ -296,6 +297,15 @@ class Card {
   async run() {
     const meta = await getJSON(LI + "broadcast/-/-/" + this.round);
     if (meta) { this.tourName = meta.tour?.name || this.tourName; this.roundName = esRound(meta.round?.name || ""); }
+    // Estado inicial (sirve antes de que empiece la partida: el stream solo avisa cuando hay cambios)
+    try {
+      const r = await fetch(LI + "broadcast/round/" + this.round + ".pgn");
+      if (r.ok) {
+        const all = (await r.text()).split(/\n\s*\n(?=\[Event )/);
+        const piece = all.find(p => { const m = p.match(/\[(?:GameURL|Site) "([^"]*)"\]/g) || []; return m.some(x => x.includes("/" + this.game + '"')); });
+        if (piece) await this.onGame(parsePgn(piece.trim()));
+      }
+    } catch (e) { log(`[${this.game}] inicial:`, e.message); }
     let backoff = 2000;
     while (!this.done && Date.now() - started < LIFE_MS) {
       try {
@@ -328,6 +338,27 @@ class Card {
   }
 }
 
+// ---------- tarjeta "por jugar" (antes de saber el rival) ----------
+const doneGames = new Set();
+function slotKey(slot) { return "live-activity/stream/ajedrez-" + slot; }
+async function placeholder(slot, who, tour, rd) {
+  const hora = new Date(rd.startsAt).toLocaleTimeString("es-MX", { timeZone: "America/Mexico_City", hour: "numeric", minute: "2-digit" });
+  const tc = ((tour.info && tour.info.tc) || "").match(/(\d+)\s*min\D+(\d+)\s*sec/);
+  const cs = {
+    title: `${who} juega a las ${hora}`,
+    subtitle: `${esRound(rd.name)} · ${tour.name}`,
+    type: "stats", icon: { symbol: "crown.fill" },
+    metrics: [
+      { label: "Empieza", value: hora, color: "yellow" },
+      { label: "Rival", value: "Por definir" },
+      { label: "Ritmo", value: tc ? `${tc[1]} min + ${tc[2]} s` : ((tour.info && tour.info.tc) || "–").slice(0, 14) },
+      { label: "Ronda", value: (rd.name || "").replace(/\D+/g, "") || "–" },
+    ],
+  };
+  log("🕒 Tarjeta previa:", cs.title, "·", cs.subtitle);
+  return as(slotKey(slot), { content_state: cs, tags: ["ajedrez"] }, "PUT");
+}
+
 // ---------- búsqueda de partidas de tus favoritos ----------
 let lastFullScan = 0, soon = false;
 const tourCache = new Map(); // id -> { t, rounds }
@@ -353,7 +384,7 @@ async function scan() {
   // Cada minuto: torneos favoritos y los que mencionan a tus jugadores. Cada 3 min: TODOS los torneos en vivo.
   const full = Date.now() - lastFullScan > 3 * 60e3;
   if (full) lastFullScan = Date.now();
-  const wanted = [];
+  const wanted = [], previews = [];
   for (const a of live) {
     const meta = JSON.stringify([a.tour.name, a.tour.info || {}]).toLowerCase();
     const favTour = tourIds.has(a.tour.id) || tourNames.some(n => n && a.tour.name.toLowerCase() === n);
@@ -371,14 +402,20 @@ async function scan() {
       const upcoming = rd.startsAt && rd.startsAt > now && !rd.ongoing;
       if (upcoming && (favTour || mention) && rd.startsAt - now < 15 * 60e3) soon = true;   // más atento cerca del inicio
       const gs = (d.games || []).filter(g => (g.status || "*") === "*");
+      const found = new Set();
       for (const g of gs) {
         const names = (g.players || []).map(p => p.name || "").join(" | ");
         const who = players.find(x => x.re.test(names));
-        if (who) wanted.push({ round: rd.id, game: g.id, tour: a.tour, why: "jugador " + who.p, prio: 0, startsAt: rd.startsAt });
+        if (who) { found.add(who.p); wanted.push({ round: rd.id, game: g.id, tour: a.tour, why: "jugador " + who.p, prio: 0, startsAt: rd.startsAt, slot: "j-" + who.p }); }
       }
       if (favTour && gs.length) {
         const already = wanted.some(w => w.round === rd.id);
-        if (!already) wanted.push({ round: rd.id, game: gs[0].id, tour: a.tour, why: "torneo", prio: 1, startsAt: rd.startsAt });
+        if (!already) wanted.push({ round: rd.id, game: gs[0].id, tour: a.tour, why: "torneo", prio: 1, startsAt: rd.startsAt, slot: "t-" + a.tour.id });
+      }
+      // Ronda por empezar y aún sin emparejamiento de tu favorito: tarjeta "juega a las X"
+      if (upcoming) {
+        for (const x of players) if (!found.has(x.p) && x.re.test(meta)) previews.push({ slot: "j-" + x.p, who: x.p[0].toUpperCase() + x.p.slice(1), tour: a.tour, rd });
+        if (favTour && !gs.length) previews.push({ slot: "t-" + a.tour.id, who: a.tour.name.split(":")[0].slice(0, 28), tour: a.tour, rd });
       }
       if ((favTour || mention) && upcoming && !gs.length) soon = true;              // aún sin emparejamientos: revisar seguido
       await sleep(400);
@@ -386,13 +423,24 @@ async function scan() {
   }
   wanted.sort((x, y) => x.prio - y.prio);
   for (const w of wanted) {
-    if (cards.has(w.game)) continue;
-    const active = [...cards.values()].filter(c => !c.done).length;
+    if (doneGames.has(w.game)) continue;
+    const cur = cards.get(w.slot);
+    if (cur && !cur.placeholder && !cur.done) continue;            // ese favorito ya tiene su partida en curso
+    if (cur && !cur.placeholder && cur.game === w.game) continue;
+    const active = [...cards.values()].filter(c => !c.done).length - (cur && cur.placeholder ? 1 : 0);
     if (active >= MAX_CARDS) { log("Máximo de tarjetas alcanzado; no agrego", w.game); break; }
-    const c = new Card(w.round, w.game, w.tour, w.why, w.startsAt);
-    cards.set(w.game, c);
-    log("➕ Nueva tarjeta:", w.tour.name, "·", w.why, "·", w.game);
-    c.run().catch(e => log("tarjeta", w.game, e.message)).finally(() => { if (c.done) setTimeout(() => cards.delete(w.game), 30 * 60e3); else cards.delete(w.game); });
+    const c = new Card(w.round, w.game, w.tour, w.why, w.startsAt, w.slot);
+    if (cur && cur.placeholder) c.started = true;                  // la tarjeta previa ya existe: se actualiza la misma
+    cards.set(w.slot, c);
+    log("➕ Tarjeta:", w.tour.name, "·", w.why, "·", w.game, cur && cur.placeholder ? "(sustituye a la previa)" : "");
+    c.run().catch(e => log("tarjeta", w.game, e.message)).finally(() => { if (c.done) doneGames.add(c.game); if (cards.get(w.slot) === c) cards.delete(w.slot); });
+  }
+  for (const pv of previews) {
+    if (cards.has(pv.slot)) continue;
+    const active = [...cards.values()].filter(c => !c.done).length;
+    if (active >= MAX_CARDS) break;
+    const r = await placeholder(pv.slot, pv.who, pv.tour, pv.rd);
+    if (r) cards.set(pv.slot, { placeholder: true, slot: pv.slot, done: false, started: true, key: slotKey(pv.slot), tourName: pv.tour.name, laEnd: (cs, m) => as(slotKey(pv.slot), { content_state: { ...cs, auto_dismiss_minutes: m } }, "DELETE") });
   }
 }
 
