@@ -1,0 +1,25 @@
+name: Vigilante de favoritos
+
+# Vigila a tus jugadores y torneos favoritos las 24 h y crea una tarjeta por cada partida en vivo.
+# Cada turno dura ~5 h 50 min; los disparos cada 30 min dejan uno "en espera" que toma el relevo.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: vigilante
+  cancel-in-progress: false
+
+jobs:
+  vigilar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar Stockfish (para calificar jugadas)
+        run: sudo apt-get install -y -qq stockfish > /dev/null || true
+      - name: Vigilar a tus favoritos
+        run: node vigilante.js
+        env:
+          ACTIVITYSMITH_API_KEY: ${{ secrets.ACTIVITYSMITH_API_KEY }}

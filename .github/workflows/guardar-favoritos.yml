@@ -1,0 +1,41 @@
+name: Guardar favoritos
+
+# La app (Ajedrez App) manda aquí tu lista de favoritos y este flujo la guarda en favoritos.json.
+on:
+  workflow_dispatch:
+    inputs:
+      favoritos:
+        description: "Lista de favoritos (JSON)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: guardar-favoritos
+  cancel-in-progress: false
+
+jobs:
+  guardar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Guardar favoritos.json
+        env:
+          FAVS: ${{ inputs.favoritos }}
+        run: |
+          node -e '
+            const j = JSON.parse(process.env.FAVS || "{}");
+            const o = {
+              players: (j.players || []).map(x => String(x).toLowerCase()).slice(0, 30),
+              tours: (j.tours || []).slice(0, 30).map(t => ({ id: String(t.id), name: String(t.name || "") })),
+              avisos: String(j.avisos || "tablero"),
+              diseno: String(j.diseno || "marcador"),
+              activo: j.activo !== false
+            };
+            require("fs").writeFileSync("favoritos.json", JSON.stringify(o, null, 2) + "\n");
+          '
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add favoritos.json
+          git diff --cached --quiet || (git commit -m "Actualizar favoritos" && git push)
