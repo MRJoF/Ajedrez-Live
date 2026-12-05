@@ -161,7 +161,7 @@ class Card {
   constructor(round, game, tour, why) {
     this.round = round; this.game = game; this.tourName = tour.name; this.roundName = ""; this.why = why;
     this.key = "live-activity/stream/ajedrez-" + game;
-    this.url = "https://open.scriptable.app/run/" + encodeURIComponent(APP_NAME) + "?round=" + round + "&game=" + game;
+    this.url = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + round + "&game=" + game;
     this.lastKey = ""; this.prev = null; this.laLast = 0; this.laTimer = null; this.laPending = null;
     this.notifId = null; this.done = false; this.started = false; this.abort = null;
   }

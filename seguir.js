@@ -78,7 +78,7 @@ const esRound = n => (n || "").replace(/^Game/i, "Partida").replace(/^Round/i, "
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let appUrl = "";
 // Enlace universal de Scriptable (https): iOS lo abre directo en Scriptable, sin pasar por otra app.
-function setAppUrl() { appUrl = "https://open.scriptable.app/run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME; }
+function setAppUrl() { appUrl = "scriptable:///run/" + encodeURIComponent(APP_NAME) + "?round=" + ROUND + "&game=" + GAME; }
 
 function headers(p) { const h = {}; p.replace(/^\[(\w+) "([^"]*)"\]/gm, (_, k, v) => { h[k] = v; }); return h; }
 function parse(p) {
